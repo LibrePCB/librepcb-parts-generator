@@ -3,6 +3,7 @@ Generate DFN packages
 
 """
 
+import math
 import sys
 from os import path
 
@@ -71,6 +72,7 @@ SILKSCREEN_OFFSET = 0.15
 SILKSCREEN_LINE_WIDTH = 0.254
 LABEL_OFFSET = 1.0
 COURTYARD_EXCESS = 0.2
+COURTYARD_AROUND_PADS = 0.1  # 100 µm, as for SO and QFP
 
 MIN_CLEARANCE = 0.20  # For checking only --> warns if violated
 MIN_TRACE = 0.10
@@ -166,7 +168,7 @@ def generate_pkg(
         description=Description(full_description),
         keywords=Keywords(full_keywords),
         author=Author(author),
-        version=Version('0.3'),
+        version=Version('0.4'),
         created=Created(create_date or now()),
         deprecated=Deprecated(False),
         generated_by=GeneratedBy(''),
@@ -488,13 +490,16 @@ def generate_pkg(
             )
         )
 
-        # Courtyard
+        # The pad center and length are written to a 1 µm grid. Round the
+        # half-length outwards if the pad spans an odd number of micrometres.
+        pad_half_length = math.ceil(round(pad_length, 3) * 1000 / 2) / 1000
+        pad_edge_x = round(abs_pad_pos_x, 3) + pad_half_length
         footprint.add_polygon(
             generate_courtyard(
                 uuid=_uuid('polygon-courtyard-{}'.format(key)),
-                max_x=config.width / 2,
-                max_y=config.length / 2,
-                excess_x=COURTYARD_EXCESS,
+                max_x=dx,
+                max_y=dy,
+                excess_x=max(COURTYARD_EXCESS, pad_edge_x + COURTYARD_AROUND_PADS - dx),
                 excess_y=COURTYARD_EXCESS,
             )
         )
