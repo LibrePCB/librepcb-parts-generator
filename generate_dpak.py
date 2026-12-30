@@ -1,5 +1,5 @@
 """
-Generate the DPAK packages according to JEDEC TO-252.
+Generate the DPAK packages according to JEDEC TO-252 and TO-263.
 """
 
 import math
@@ -130,7 +130,8 @@ def excess_by_density(pitch: float, level: str) -> Excess:
 @dataclass(frozen=True)
 class Config:
     variation: str
-    pin_count: int  # including the thermal tab
+    lead_count: int  # including the removed lead, excluding the thermal tab
+    removed_lead: Optional[int]  # lead which is cropped at the body
     pitch: float
     body_size_x: float
     body_size_y: float
@@ -146,11 +147,29 @@ class Config:
     thermal_solder_paste_rows: int
     thermal_solder_paste_coverage: float
     alternative_names: Iterable[AlternativeName]
+    lead_thickness: float = 0.5
+    # For tabs as wide as the body: Width of the exposed metal below the body
+    slug_size_y: Optional[float] = None
+
+    @property
+    def leads(self) -> List[int]:
+        return [i for i in range(1, self.lead_count + 1) if i != self.removed_lead]
 
     @property
     def tab_pin_number(self) -> int:
-        assert (self.pin_count % 2) == 1
-        return (self.pin_count + 1) // 2
+        # If the middle lead is removed, the tab takes its number. Otherwise the
+        # tab gets the next number after the leads, as specified by JEDEC.
+        if self.removed_lead == (self.lead_count + 1) / 2:
+            return self.removed_lead
+        return self.lead_count + 1
+
+    @property
+    def pins(self) -> List[int]:
+        return sorted(self.leads + [self.tab_pin_number])
+
+    @property
+    def pin_count(self) -> int:
+        return len(self.pins)
 
     @property
     def lead_length(self) -> float:
@@ -158,7 +177,7 @@ class Config:
 
     @property
     def pin1_y(self) -> float:
-        return ((self.pin_count - 1) * self.pitch) / 2
+        return ((self.lead_count - 1) * self.pitch) / 2
 
 
 def generate_pkg(
@@ -175,8 +194,6 @@ def generate_pkg(
 ) -> None:
     category = 'pkg'
     for config in configs:
-        assert (config.pin_count % 2) == 1  # Only implemented for odd pin counts!
-        assert config.pin_count == 3  # Not tested for other pin counts yet!
         min_x = config.body_size_x / 2 + config.tab_overhang - config.lead_span
         max_x = config.body_size_x / 2 + config.tab_overhang
 
@@ -218,7 +235,7 @@ def generate_pkg(
             return uuid_cache.get(category, full_name, identifier)
 
         uuid_pkg = _uuid('pkg')
-        uuid_pads = [_uuid('pad-{}'.format(p)) for p in range(1, config.pin_count + 1)]
+        uuid_pads = {p: _uuid('pad-{}'.format(p)) for p in config.pins}
 
         print('Generating {}: {}'.format(full_name, uuid_pkg))
 
@@ -239,8 +256,8 @@ def generate_pkg(
         for alt_name in config.alternative_names:
             package.add_alternative_name(alt_name)
 
-        for p in range(1, config.pin_count + 1):
-            package.add_pad(PackagePad(uuid_pads[p - 1], Name(str(p))))
+        for p in config.pins:
+            package.add_pad(PackagePad(uuid_pads[p], Name(str(p))))
 
         def add_footprint_variant(
             key: str,
@@ -269,8 +286,8 @@ def generate_pkg(
             thermal_center_x = max_x - thermal_length / 2 + tab_excess.toe
             min_copper_x = 0.0
             max_copper_x = 0.0
-            for pin in range(1, config.pin_count + 1):
-                pad_uuid = uuid_pads[pin - 1]
+            for pin in config.pins:
+                pad_uuid = uuid_pads[pin]
                 if pin == config.tab_pin_number:
                     width = thermal_width
                     length = thermal_length
@@ -309,8 +326,9 @@ def generate_pkg(
                 max_copper_x = max(max_copper_x, x + length / 2)
 
             # Thermal solder paste according specified coverage
-            thermal_area = thermal_width * thermal_length
-            thermal_aspect_ratio = thermal_width / thermal_length
+            paste_width = min(thermal_width, config.slug_size_y or thermal_width)
+            thermal_area = paste_width * thermal_length
+            thermal_aspect_ratio = paste_width / thermal_length
             solder_paste_fields = (
                 config.thermal_solder_paste_rows * config.thermal_solder_paste_rows
             )
@@ -322,7 +340,7 @@ def generate_pkg(
             dx = solder_paste_length / 2
             dy = solder_paste_width / 2
             solder_paste_pitch_x = 0.98 * thermal_length / config.thermal_solder_paste_rows
-            solder_paste_pitch_y = 0.98 * thermal_width / config.thermal_solder_paste_rows
+            solder_paste_pitch_y = 0.98 * paste_width / config.thermal_solder_paste_rows
             solder_paste_x0 = (
                 thermal_center_x
                 - (solder_paste_pitch_x * (config.thermal_solder_paste_rows - 1)) / 2
@@ -351,7 +369,7 @@ def generate_pkg(
             # Documentation body
             dx = config.body_size_x / 2 - LINE_WIDTH / 2
             dy = config.body_size_y / 2 - LINE_WIDTH / 2
-            dy_tab = config.tab_size_y / 2
+            dy_tab = min(config.tab_size_y / 2, dy)
             footprint.add_polygon(
                 Polygon(
                     uuid=_uuid('{}-documentation-body'.format(key)),
@@ -373,7 +391,7 @@ def generate_pkg(
             # Documentation tab
             x1 = config.body_size_x / 2 + config.tab_overhang
             x0 = x1 - config.tab_size_x
-            dy = config.tab_size_y / 2
+            dy = min(config.tab_size_y, config.body_size_y) / 2
             footprint.add_polygon(
                 Polygon(
                     uuid=_uuid(
@@ -397,9 +415,7 @@ def generate_pkg(
             x1 = min_x + config.lead_contact_length
             x2 = -config.body_size_x / 2
             dy = config.lead_width / 2
-            for pin in [
-                pin for pin in range(1, config.pin_count + 1) if pin != config.tab_pin_number
-            ]:
+            for pin in config.leads:
                 y = config.pin1_y - (pin - 1) * config.pitch
                 footprint.add_polygon(
                     Polygon(
@@ -438,6 +454,22 @@ def generate_pkg(
             dx = config.body_size_x / 2 + LINE_WIDTH / 2
             dy_body = config.body_size_y / 2 + LINE_WIDTH / 2
             dy_tab = round(thermal_width / 2 + LINE_WIDTH / 2 + LEGEND_OFFSET + 0.005, 2)
+            legend_vertices = [
+                Vertex(Position(dx, dy_tab), Angle(0)),
+                Vertex(Position(dx, dy_body), Angle(0)),
+                Vertex(Position(-dx, dy_body), Angle(0)),
+                Vertex(Position(-dx, -dy_body), Angle(0)),
+                Vertex(Position(dx, -dy_body), Angle(0)),
+                Vertex(Position(dx, -dy_tab), Angle(0)),
+            ]
+            if dy_tab > dy_body:  # Tab pad as wide as the body, stop in front of it
+                x_tab = thermal_center_x - thermal_length / 2 - LINE_WIDTH / 2 - LEGEND_OFFSET
+                legend_vertices = [
+                    Vertex(Position(x_tab, dy_body), Angle(0)),
+                    Vertex(Position(-dx, dy_body), Angle(0)),
+                    Vertex(Position(-dx, -dy_body), Angle(0)),
+                    Vertex(Position(x_tab, -dy_body), Angle(0)),
+                ]
             footprint.add_polygon(
                 Polygon(
                     uuid=_uuid('{}-legend'.format(key)),
@@ -445,14 +477,7 @@ def generate_pkg(
                     width=Width(LINE_WIDTH),
                     fill=Fill(False),
                     grab_area=GrabArea(False),
-                    vertices=[
-                        Vertex(Position(dx, dy_tab), Angle(0)),
-                        Vertex(Position(dx, dy_body), Angle(0)),
-                        Vertex(Position(-dx, dy_body), Angle(0)),
-                        Vertex(Position(-dx, -dy_body), Angle(0)),
-                        Vertex(Position(dx, -dy_body), Angle(0)),
-                        Vertex(Position(dx, -dy_tab), Angle(0)),
-                    ],
+                    vertices=legend_vertices,
                 )
             )
 
@@ -465,12 +490,14 @@ def generate_pkg(
                 x3 = max_x + offset
                 leads_dy = config.pin1_y + config.lead_width / 2 + offset
                 body_dy = config.body_size_y / 2 + offset
-                tab_dy = config.tab_size_y / 2 + offset
+                tab_dy = min(config.tab_size_y, config.body_size_y) / 2 + offset
                 if pads_offset is not None:
                     x0 = min(x0, min_copper_x - pads_offset)
                     x3 = max(x3, max_copper_x + pads_offset)
                     leads_dy = max(leads_dy, config.pin1_y + pad_width / 2 + pads_offset)
                     tab_dy = max(tab_dy, thermal_width / 2 + pads_offset)
+                    if tab_dy > body_dy:  # Tab pad is wider than the body
+                        x2 = thermal_center_x - thermal_length / 2 - pads_offset
                 return [
                     Vertex(Position(x1, body_dy), Angle(0)),  # NW
                     Vertex(Position(x2, body_dy), Angle(0)),  # NE
@@ -480,8 +507,8 @@ def generate_pkg(
                     Vertex(Position(x2, -tab_dy), Angle(0)),
                     Vertex(Position(x2, -body_dy), Angle(0)),  # SE
                     Vertex(Position(x1, -body_dy), Angle(0)),  # SW
-                    Vertex(Position(x1, -tab_dy), Angle(0)),
-                    Vertex(Position(x0, -tab_dy), Angle(0)),
+                    Vertex(Position(x1, -leads_dy), Angle(0)),
+                    Vertex(Position(x0, -leads_dy), Angle(0)),
                     Vertex(Position(x0, leads_dy), Angle(0)),
                     Vertex(Position(x1, leads_dy), Angle(0)),
                 ]
@@ -550,7 +577,7 @@ def generate_pkg(
             package.add_approval(
                 '(approved smt_pad_without_solder_paste\n'
                 f' (footprint {footprint.uuid})\n'
-                f' (pad {uuid_pads[config.tab_pin_number - 1]})\n'
+                f' (pad {uuid_pads[config.tab_pin_number]})\n'
                 ')'
             )
 
@@ -585,7 +612,7 @@ def generate_3d(
     body_standoff = 0.03
     body_height = config.body_size_z - body_standoff
     body_chamfer = 0.2
-    leg_height = 0.5
+    leg_height = config.lead_thickness
     leg_z_top = body_standoff + (body_height / 2) + (leg_height / 2)
     stub_leg_length = 0.6
     bend_radius = 0.1 + (leg_height / 2)
@@ -610,22 +637,30 @@ def generate_3d(
         .ellipseArc(
             x_radius=bend_radius, y_radius=bend_radius, angle1=90, angle2=90 + bend_angle, sense=-1
         )
-        .hLine(config.lead_span / 2)
+        .hLine(min(config.lead_span / 2, 7.0))  # Limited to keep it inside of the body
     )
     leg = cq.Workplane('ZY').rect(leg_height, config.lead_width).sweep(leg_path)
+    tab_size_y = config.slug_size_y or config.tab_size_y
     tab = cq.Workplane(
         'XY', origin=(config.body_size_x / 2 + config.tab_overhang - config.tab_size_x, 0, 0)
-    ).box(config.tab_size_x, config.tab_size_y, config.tab_size_z, centered=(False, True, False))
+    ).box(config.tab_size_x, tab_size_y, config.tab_size_z, centered=(False, True, False))
+    if config.slug_size_y is not None:  # Tab is wider outside of the body
+        overhang = config.tab_overhang + body_chamfer
+        tab = tab.union(
+            cq.Workplane('XY', origin=(config.body_size_x / 2 - body_chamfer, 0, 0)).box(
+                overhang, config.body_size_y, config.tab_size_z, centered=(False, True, False)
+            )
+        )
 
     assembly = StepAssembly(full_name)
     assembly.add_body(body, 'body', StepColor.IC_BODY)
     assembly.add_body(tab, 'tab', StepColor.LEAD_SMT)
-    for i in range(1, config.pin_count + 1):
+    for i in range(1, config.lead_count + 1):
         x = config.body_size_x / 2 + config.tab_overhang - config.lead_span
-        if i == config.tab_pin_number:
+        if i == config.removed_lead:
             bbox = cast(cq.Shape, leg.val()).BoundingBox()
             x += bbox.xlen + config.lead_length - stub_leg_length
-        rot = 180.0 if i == config.tab_pin_number else 0.0
+        rot = 180.0 if i == config.removed_lead else 0.0
         assembly.add_body(
             leg,
             'leg-{}'.format(i),
@@ -664,7 +699,8 @@ def main() -> None:
     configs = [
         Config(
             variation='AA',
-            pin_count=3,  # including thermal tab
+            lead_count=3,
+            removed_lead=2,
             pitch=2.286,  # 'e'
             body_size_x=6.10,  # 'D'
             body_size_y=6.54,  # 'E' (6.350..6.731)
@@ -685,6 +721,100 @@ def main() -> None:
             thermal_solder_paste_coverage=0.6,  # from Footprint Expert
             alternative_names=[AlternativeName('TO-252AA', 'JEDEC')],
         ),
+        Config(
+            variation='AB',
+            lead_count=3,
+            removed_lead=2,
+            pitch=2.286,  # 'e'
+            body_size_x=5.46,  # 'D'
+            body_size_y=6.54,  # 'E'
+            body_size_z=2.388,  # 'A' (max value)
+            tab_size_x=4.96,  # 'D1' (min. 4.572, same margin as for AA)
+            tab_size_y=5.461,  # 'b3' (max value)
+            tab_size_z=0.67,  # 'c2'
+            tab_overhang=1.78,  # 'L3'
+            lead_span=9.91,  # 'H'
+            lead_contact_length=1.524,  # 'L'
+            lead_width=0.76,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=3,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-252AB', 'JEDEC'),
+            ],
+            lead_thickness=0.53,  # 'c'
+        ),
+        Config(
+            variation='AC',
+            lead_count=3,
+            removed_lead=2,
+            pitch=2.286,  # 'e'
+            body_size_x=6.15,  # 'D'
+            body_size_y=6.05,  # 'E'
+            body_size_z=2.032,  # 'A' (max value)
+            tab_size_x=4.45,  # 'D1' (min. 4.064, same margin as for AA)
+            tab_size_y=5.791,  # 'b3' (max value)
+            tab_size_z=0.28,  # 'c2'
+            tab_overhang=1.02,  # 'L3'
+            lead_span=9.65,  # 'H'
+            lead_contact_length=1.067,  # 'L'
+            lead_width=0.76,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=3,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-252AC', 'JEDEC'),
+            ],
+            lead_thickness=0.28,  # 'c'
+        ),
+        Config(
+            variation='AD',
+            lead_count=5,
+            removed_lead=3,
+            pitch=1.143,  # 'e'
+            body_size_x=6.1,  # 'D'
+            body_size_y=6.54,  # 'E'
+            body_size_z=2.388,  # 'A' (max value)
+            tab_size_x=5.6,  # 'D1' (same tab as AA, see Diodes Inc. TO252-5)
+            tab_size_y=5.461,  # 'b3' (max value)
+            tab_size_z=0.67,  # 'c2'
+            tab_overhang=1.08,  # 'L3'
+            lead_span=9.91,  # 'H'
+            lead_contact_length=1.524,  # 'L'
+            lead_width=0.61,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=3,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-252AD', 'JEDEC'),
+                AlternativeName('TO-252-5', ''),
+            ],
+            lead_thickness=0.53,  # 'c'
+        ),
+        Config(
+            variation='AE',
+            lead_count=3,
+            removed_lead=2,
+            pitch=2.29,  # 'e'
+            body_size_x=6.6,  # 'D'
+            body_size_y=6.2,  # 'E'
+            body_size_z=1.4,  # 'A' (max value)
+            tab_size_x=5.2,  # 'D1' (nominal)
+            tab_size_y=5.7,  # 'b3' (max value)
+            tab_size_z=0.33,  # 'c2'
+            tab_overhang=0.5,  # 'L3'
+            lead_span=9.0,  # 'H'
+            lead_contact_length=1.2,  # 'L'
+            lead_width=0.8,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=3,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-252AE', 'JEDEC'),
+                AlternativeName('SlimDPAK', 'Vishay'),
+            ],
+            lead_thickness=0.33,  # 'c'
+        ),
     ]
     generate_pkg(
         library='LibrePCB_Base.lplib',
@@ -697,6 +827,198 @@ def main() -> None:
         keywords='jedec,to-252f,to252f',
         version='0.1',
         create_date='2026-06-01T08:27:05Z',
+    )
+
+    # TO-263F
+    # https://www.jedec.org/system/files/docs/TO-263F.pdf
+    # Note: The variants AA-1, AB-1, BA-1 and BB-1 only differ in the minimum
+    # thickness of the tab, thus the packages without suffix cover them too.
+    # As for TO-252, JEDEC specifies only the minimum size of the thermal pad.
+    # Therefore we use the values from manufacturer datasheets.
+    configs = [
+        Config(
+            variation='AA',
+            lead_count=3,
+            removed_lead=None,
+            pitch=2.54,  # 'e'
+            body_size_x=9.02,  # 'D'
+            body_size_y=10.16,  # 'E'
+            body_size_z=4.825,  # 'A' (max value)
+            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
+            tab_size_y=10.67,  # 'E' (max value)
+            tab_size_z=1.4,  # 'c2'
+            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
+            lead_span=15.24,  # 'H'
+            lead_contact_length=2.29,  # 'L'
+            lead_width=0.75,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=4,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263AA', 'JEDEC'),
+            ],
+            lead_thickness=0.56,  # 'c'
+            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
+        ),
+        Config(
+            variation='AB',
+            lead_count=3,
+            removed_lead=2,
+            pitch=2.54,  # 'e'
+            body_size_x=9.02,  # 'D'
+            body_size_y=10.16,  # 'E'
+            body_size_z=4.825,  # 'A' (max value)
+            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
+            tab_size_y=10.67,  # 'E' (max value)
+            tab_size_z=1.4,  # 'c2'
+            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
+            lead_span=15.24,  # 'H'
+            lead_contact_length=2.29,  # 'L'
+            lead_width=0.75,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=4,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263AB', 'JEDEC'),
+                AlternativeName('D2PAK', ''),
+            ],
+            lead_thickness=0.56,  # 'c'
+            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
+        ),
+        Config(
+            variation='AC',
+            lead_count=3,
+            removed_lead=2,
+            pitch=2.54,  # 'e'
+            body_size_x=8.77,  # 'D'
+            body_size_y=10.03,  # 'E'
+            body_size_z=2.03,  # 'A' (max value)
+            tab_size_x=7.0,  # 'D1' (JEDEC: min. 6.35, Vishay SMPD: max. 7.00)
+            tab_size_y=8.6,  # 'E1' (JEDEC: min. 8.00, Vishay SMPD: max. 8.60)
+            tab_size_z=0.4,  # Vishay SMPD: 0.27..0.52
+            tab_overhang=1.01,  # Vishay SMPD: 0.81..1.21 (JEDEC 'L1': max. 1.27)
+            lead_span=12.58,  # 'H'
+            lead_contact_length=1.52,  # 'L'
+            lead_width=1.38,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=3,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263AC', 'JEDEC'),
+                AlternativeName('SMPD', 'Vishay'),
+            ],
+            lead_thickness=0.46,  # 'c'
+        ),
+        Config(
+            variation='BA',
+            lead_count=5,
+            removed_lead=None,
+            pitch=1.702,  # 'e'
+            body_size_x=9.02,  # 'D'
+            body_size_y=10.16,  # 'E'
+            body_size_z=4.825,  # 'A' (max value)
+            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
+            tab_size_y=10.67,  # 'E' (max value)
+            tab_size_z=1.4,  # 'c2'
+            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
+            lead_span=15.24,  # 'H'
+            lead_contact_length=2.29,  # 'L'
+            lead_width=0.75,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=4,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263BA', 'JEDEC'),
+                AlternativeName('TO-263-5', ''),
+            ],
+            lead_thickness=0.56,  # 'c'
+            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
+        ),
+        Config(
+            variation='BB',
+            lead_count=5,
+            removed_lead=3,
+            pitch=1.702,  # 'e'
+            body_size_x=9.02,  # 'D'
+            body_size_y=10.16,  # 'E'
+            body_size_z=4.825,  # 'A' (max value)
+            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
+            tab_size_y=10.67,  # 'E' (max value)
+            tab_size_z=1.4,  # 'c2'
+            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
+            lead_span=15.24,  # 'H'
+            lead_contact_length=2.29,  # 'L'
+            lead_width=0.75,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=4,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263BB', 'JEDEC'),
+            ],
+            lead_thickness=0.56,  # 'c'
+            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
+        ),
+        Config(
+            variation='CA',
+            lead_count=7,
+            removed_lead=None,
+            pitch=1.27,  # 'e'
+            body_size_x=9.02,  # 'D'
+            body_size_y=10.16,  # 'E'
+            body_size_z=4.825,  # 'A' (max value)
+            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
+            tab_size_y=10.67,  # 'E' (max value)
+            tab_size_z=1.4,  # 'c2'
+            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
+            lead_span=15.24,  # 'H'
+            lead_contact_length=2.29,  # 'L'
+            lead_width=0.71,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=4,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263CA', 'JEDEC'),
+                AlternativeName('TO-263-7', ''),
+            ],
+            lead_thickness=0.56,  # 'c'
+            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
+        ),
+        Config(
+            variation='CB',
+            lead_count=7,
+            removed_lead=6,
+            pitch=1.27,  # 'e'
+            body_size_x=9.02,  # 'D'
+            body_size_y=10.16,  # 'E'
+            body_size_z=4.825,  # 'A' (max value)
+            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
+            tab_size_y=10.67,  # 'E' (max value)
+            tab_size_z=1.4,  # 'c2'
+            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
+            lead_span=15.24,  # 'H'
+            lead_contact_length=2.29,  # 'L'
+            lead_width=0.71,  # 'b'
+            min_thermal_size_y=0.0,
+            thermal_solder_paste_rows=4,
+            thermal_solder_paste_coverage=0.6,
+            alternative_names=[
+                AlternativeName('TO-263CB', 'JEDEC'),
+            ],
+            lead_thickness=0.56,  # 'c'
+            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
+        ),
+    ]
+    generate_pkg(
+        library='LibrePCB_Base.lplib',
+        author='Alessandro Razeto',
+        name='DPAK{pin_count}P{pitch}_{lead_span}X{body_size_z}L{lead_contact_length}X{lead_width}T{tab_size_x}X{tab_size_y}',
+        description='{pin_count}-pin D2PAK, standardized by JEDEC TO-263F, variation {variation}.',
+        configs=configs,
+        generate_3d_models=generate_3d_models,
+        pkgcat='a1c24335-5cdc-4eea-9319-2b01132e3af8',  # DPAK
+        keywords='jedec,to-263f,to263f,d2pak,ddpak',
+        version='0.1',
+        create_date='2026-12-30T12:45:00Z',
     )
 
 
