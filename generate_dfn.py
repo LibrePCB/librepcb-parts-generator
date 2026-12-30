@@ -68,7 +68,7 @@ from entities.package import (
 GENERATOR_NAME = 'librepcb-parts-generator (generate_dfn.py)'
 
 SILKSCREEN_OFFSET = 0.15
-SILKSCREEN_LINE_WIDTH = 0.254
+SILKSCREEN_LINE_WIDTH = 0.2
 LABEL_OFFSET = 1.0
 COURTYARD_EXCESS = 0.2
 COURTYARD_AROUND_PADS = 0.1  # 100 µm, as for SO and QFP
@@ -285,61 +285,39 @@ def generate_pkg(
                     )
                 )
 
-        # Create Silk Screen (lines and dot only)
-        silk_down = (
-            config.length / 2
-            - SILKSCREEN_OFFSET
-            - get_y(1, half_n_pads, config.pitch)
-            - config.lead_width / 2
-            - SILKSCREEN_LINE_WIDTH / 2
-        )  # required for round ending of line
-
-        # Measure clearance silkscreen to exposed pad
-        silk_top_line_height = config.length / 2
+        # Create silkscreen polygons
+        silkscreen_dx = (config.width / 2) + (SILKSCREEN_LINE_WIDTH / 2)
+        silkscreen_dy_pads = (
+            get_y(1, half_n_pads, config.pitch)
+            + (config.lead_width / 2)
+            + (SILKSCREEN_LINE_WIDTH / 2)
+            + SILKSCREEN_OFFSET
+        )
+        silkscreen_dy_body = (config.length / 2) + (SILKSCREEN_LINE_WIDTH / 2)
         if make_exposed:
-            silk_clearance = (
-                silk_top_line_height - (SILKSCREEN_LINE_WIDTH / 2) - (config.exposed_width / 2)
+            # Maintain clearance to exposed pad
+            silkscreen_dy_body = max(
+                silkscreen_dy_body,
+                (config.exposed_width / 2) + SILKSCREEN_OFFSET + (SILKSCREEN_LINE_WIDTH / 2),
             )
-            if round(silk_clearance, ndigits=2) < SILKSCREEN_OFFSET:
-                silk_top_line_height = silk_top_line_height + (SILKSCREEN_OFFSET - silk_clearance)
-                silk_down = silk_down + (SILKSCREEN_OFFSET - silk_clearance)
-                print(
-                    'Increasing exp-silk clearance from {:.4f} to {:.2f}'.format(
-                        silk_clearance, SILKSCREEN_OFFSET
-                    )
-                )
-
-        # Silkscreen
+        if silkscreen_dy_pads >= silkscreen_dy_body:
+            # Switch to a straight line
+            silkscreen_dx = config.width / 2 - (SILKSCREEN_LINE_WIDTH / 2)
+            silkscreen_dy_body = silkscreen_dy_pads
         for idx, silkscreen_pos in enumerate([-1, 1]):
             uuid_silkscreen_poly = _uuid('polygon-silkscreen-{}-{}'.format(key, idx))
-            vertices = [
-                Vertex(
-                    Position(
-                        -config.width / 2, silkscreen_pos * (silk_top_line_height - silk_down)
-                    ),
-                    Angle(0),
-                ),
-            ]
-            # If this is negative, the silkscreen line has to be moved away from
-            # the real position, in order to keep the required distance to the
-            # pad. We then only draw a single line, so we can omit the parts below.
-            if silk_down > 0:
-                vertices.append(
-                    Vertex(
-                        Position(-config.width / 2, silkscreen_pos * silk_top_line_height), Angle(0)
-                    )
-                )
-                vertices.append(
-                    Vertex(
-                        Position(config.width / 2, silkscreen_pos * silk_top_line_height), Angle(0)
-                    )
-                )
-            vertices.append(
-                Vertex(
-                    Position(config.width / 2, silkscreen_pos * (silk_top_line_height - silk_down)),
-                    Angle(0),
-                )
-            )
+            if silkscreen_dy_pads >= silkscreen_dy_body:
+                vertices = [
+                    Vertex(Position(-silkscreen_dx, silkscreen_pos * silkscreen_dy_body), Angle(0)),
+                    Vertex(Position(silkscreen_dx, silkscreen_pos * silkscreen_dy_body), Angle(0)),
+                ]
+            else:
+                vertices = [
+                    Vertex(Position(-silkscreen_dx, silkscreen_pos * silkscreen_dy_pads), Angle(0)),
+                    Vertex(Position(-silkscreen_dx, silkscreen_pos * silkscreen_dy_body), Angle(0)),
+                    Vertex(Position(silkscreen_dx, silkscreen_pos * silkscreen_dy_body), Angle(0)),
+                    Vertex(Position(silkscreen_dx, silkscreen_pos * silkscreen_dy_pads), Angle(0)),
+                ]
             footprint.add_polygon(
                 Polygon(
                     uuid=uuid_silkscreen_poly,
@@ -442,31 +420,26 @@ def generate_pkg(
         # and twice the size for larger packages. We define small to be either W or L <3.0mm
         # and large if both W and L >= 3.0mm
         if config.width >= 3.0 and config.length >= 3.0:
-            silkscreen_circ_dia = 2.0 * SILKSCREEN_LINE_WIDTH
+            silkscreen_circle_dia = 2.0 * SILKSCREEN_LINE_WIDTH
         else:
-            silkscreen_circ_dia = SILKSCREEN_LINE_WIDTH
+            silkscreen_circle_dia = SILKSCREEN_LINE_WIDTH
 
-        if silkscreen_circ_dia == SILKSCREEN_LINE_WIDTH:
-            silk_circ_y = config.length / 2 + silkscreen_circ_dia
-            silk_circ_x = -config.width / 2 - SILKSCREEN_LINE_WIDTH
-        else:
-            silk_circ_y = config.length / 2 + SILKSCREEN_LINE_WIDTH / 2
-            silk_circ_x = -config.width / 2 - silkscreen_circ_dia
-
-        # Move silkscreen circle upwards if the line is moved too
-        if silk_down < 0:
-            silk_circ_y = silk_circ_y - silk_down
-
-        uuid_silkscreen_circ = _uuid('circle-silkscreen-{}'.format(key))
+        silkscreen_circle_y = (
+            silkscreen_dy_pads - (SILKSCREEN_LINE_WIDTH / 2) + (silkscreen_circle_dia / 2)
+        )
+        silkscreen_circle_x = (
+            -silkscreen_dx - (SILKSCREEN_LINE_WIDTH / 2) - (silkscreen_circle_dia / 2) - 0.15
+        )
+        uuid_silkscreen_circle = _uuid('circle-silkscreen-{}'.format(key))
         footprint.add_circle(
             Circle(
-                uuid_silkscreen_circ,
+                uuid_silkscreen_circle,
                 Layer('top_legend'),
                 Width(0.0),
                 Fill(True),
                 GrabArea(False),
-                Diameter(silkscreen_circ_dia),
-                Position(silk_circ_x, silk_circ_y),
+                Diameter(silkscreen_circle_dia),
+                Position(silkscreen_circle_x, silkscreen_circle_y),
             )
         )
 
