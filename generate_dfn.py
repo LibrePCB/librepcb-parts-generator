@@ -3,6 +3,7 @@ Generate DFN packages
 
 """
 
+import math
 import sys
 from os import path
 
@@ -37,7 +38,6 @@ from entities.common import (
     Version,
     Vertex,
     Width,
-    generate_courtyard,
 )
 from entities.package import (
     AssemblyType,
@@ -71,6 +71,7 @@ SILKSCREEN_OFFSET = 0.15
 SILKSCREEN_LINE_WIDTH = 0.254
 LABEL_OFFSET = 1.0
 COURTYARD_EXCESS = 0.2
+COURTYARD_AROUND_PADS = 0.1  # 100 µm, as for SO and QFP
 
 MIN_CLEARANCE = 0.20  # For checking only --> warns if violated
 MIN_TRACE = 0.10
@@ -166,7 +167,7 @@ def generate_pkg(
         description=Description(full_description),
         keywords=Keywords(full_keywords),
         author=Author(author),
-        version=Version('0.3'),
+        version=Version('0.4'),
         created=Created(create_date or now()),
         deprecated=Deprecated(False),
         generated_by=GeneratedBy(''),
@@ -488,14 +489,40 @@ def generate_pkg(
             )
         )
 
-        # Courtyard
+        # Courtyard: extend only the sides alongside the pads, as in generate_so.py.
+        inner_dx = dx + COURTYARD_EXCESS
+        outer_dy = dy + COURTYARD_EXCESS
+        # Round the pad half-length outwards on the 1 µm grid.
+        pad_half_length = math.ceil(round(pad_length, 3) * 1000 / 2) / 1000
+        outer_dx = round(abs_pad_pos_x, 3) + pad_half_length + COURTYARD_AROUND_PADS
+        inner_dy = (
+            get_y(1, half_n_pads, config.pitch) + config.lead_width / 2 + COURTYARD_AROUND_PADS
+        )
+
+        # The steps must not collapse or cross after serialization.
+        assert round(inner_dx, 3) < round(outer_dx, 3)
+        assert round(inner_dy, 3) < round(outer_dy, 3)
         footprint.add_polygon(
-            generate_courtyard(
+            Polygon(
                 uuid=_uuid('polygon-courtyard-{}'.format(key)),
-                max_x=config.width / 2,
-                max_y=config.length / 2,
-                excess_x=COURTYARD_EXCESS,
-                excess_y=COURTYARD_EXCESS,
+                layer=Layer('top_courtyard'),
+                width=Width(0),
+                fill=Fill(False),
+                grab_area=GrabArea(False),
+                vertices=[
+                    Vertex(Position(-inner_dx, outer_dy), Angle(0)),  # NW
+                    Vertex(Position(inner_dx, outer_dy), Angle(0)),  # NE
+                    Vertex(Position(inner_dx, inner_dy), Angle(0)),
+                    Vertex(Position(outer_dx, inner_dy), Angle(0)),
+                    Vertex(Position(outer_dx, -inner_dy), Angle(0)),
+                    Vertex(Position(inner_dx, -inner_dy), Angle(0)),
+                    Vertex(Position(inner_dx, -outer_dy), Angle(0)),  # SE
+                    Vertex(Position(-inner_dx, -outer_dy), Angle(0)),  # SW
+                    Vertex(Position(-inner_dx, -inner_dy), Angle(0)),
+                    Vertex(Position(-outer_dx, -inner_dy), Angle(0)),
+                    Vertex(Position(-outer_dx, inner_dy), Angle(0)),
+                    Vertex(Position(-inner_dx, inner_dy), Angle(0)),
+                ],
             )
         )
 
