@@ -722,52 +722,6 @@ def main() -> None:
             alternative_names=[AlternativeName('TO-252AA', 'JEDEC')],
         ),
         Config(
-            variation='AB',
-            lead_count=3,
-            removed_lead=2,
-            pitch=2.286,  # 'e'
-            body_size_x=5.46,  # 'D'
-            body_size_y=6.54,  # 'E'
-            body_size_z=2.388,  # 'A' (max value)
-            tab_size_x=4.96,  # 'D1' (min. 4.572, same margin as for AA)
-            tab_size_y=5.461,  # 'b3' (max value)
-            tab_size_z=0.67,  # 'c2'
-            tab_overhang=1.78,  # 'L3'
-            lead_span=9.91,  # 'H'
-            lead_contact_length=1.524,  # 'L'
-            lead_width=0.76,  # 'b'
-            min_thermal_size_y=0.0,
-            thermal_solder_paste_rows=3,
-            thermal_solder_paste_coverage=0.6,
-            alternative_names=[
-                AlternativeName('TO-252AB', 'JEDEC'),
-            ],
-            lead_thickness=0.53,  # 'c'
-        ),
-        Config(
-            variation='AC',
-            lead_count=3,
-            removed_lead=2,
-            pitch=2.286,  # 'e'
-            body_size_x=6.15,  # 'D'
-            body_size_y=6.05,  # 'E'
-            body_size_z=2.032,  # 'A' (max value)
-            tab_size_x=4.45,  # 'D1' (min. 4.064, same margin as for AA)
-            tab_size_y=5.791,  # 'b3' (max value)
-            tab_size_z=0.28,  # 'c2'
-            tab_overhang=1.02,  # 'L3'
-            lead_span=9.65,  # 'H'
-            lead_contact_length=1.067,  # 'L'
-            lead_width=0.76,  # 'b'
-            min_thermal_size_y=0.0,
-            thermal_solder_paste_rows=3,
-            thermal_solder_paste_coverage=0.6,
-            alternative_names=[
-                AlternativeName('TO-252AC', 'JEDEC'),
-            ],
-            lead_thickness=0.28,  # 'c'
-        ),
-        Config(
             variation='AD',
             lead_count=5,
             removed_lead=3,
@@ -979,30 +933,6 @@ def main() -> None:
             alternative_names=[
                 AlternativeName('TO-263CA', 'JEDEC'),
                 AlternativeName('TO-263-7', ''),
-            ],
-            lead_thickness=0.56,  # 'c'
-            slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
-        ),
-        Config(
-            variation='CB',
-            lead_count=7,
-            removed_lead=6,
-            pitch=1.27,  # 'e'
-            body_size_x=9.02,  # 'D'
-            body_size_y=10.16,  # 'E'
-            body_size_z=4.825,  # 'A' (max value)
-            tab_size_x=8.0,  # 'D1' (JEDEC: min. 6.86, STMicroelectronics: max. 8.00)
-            tab_size_y=10.67,  # 'E' (max value)
-            tab_size_z=1.4,  # 'c2'
-            tab_overhang=1.3,  # 'L1' (JEDEC: max. 1.676)
-            lead_span=15.24,  # 'H'
-            lead_contact_length=2.29,  # 'L'
-            lead_width=0.71,  # 'b'
-            min_thermal_size_y=0.0,
-            thermal_solder_paste_rows=4,
-            thermal_solder_paste_coverage=0.6,
-            alternative_names=[
-                AlternativeName('TO-263CB', 'JEDEC'),
             ],
             lead_thickness=0.56,  # 'c'
             slug_size_y=8.9,  # 'E1' (JEDEC: min. 6.225, STMicroelectronics: max. 8.90)
