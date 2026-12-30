@@ -17,7 +17,7 @@ from entities.common import (
     Vertex,
     Width,
 )
-from entities.package import Footprint
+from entities.package import Footprint, Zone
 
 # Maximal lead width as a function of pitch, Table 4 in the JEDEC
 # standard MO-229F, available (with registration!) from
@@ -333,6 +333,32 @@ def draw_rect(
     return _draw
 
 
+def draw_zone(
+    x: float, y: float, width: float, height: float, **kwargs: bool
+) -> Callable[[DfnConfig, Callable[[str], str], Footprint], None]:
+    def _draw(config: DfnConfig, uuid: Callable[[str], str], footprint: Footprint) -> None:
+        footprint.add_zone(
+            Zone(
+                uuid=uuid('zone'),
+                top=kwargs.get('top', False),
+                inner=kwargs.get('inner', False),
+                bottom=kwargs.get('bottom', False),
+                no_copper=kwargs.get('no_copper', False),
+                no_planes=kwargs.get('no_planes', False),
+                no_exposure=kwargs.get('no_exposure', False),
+                no_devices=kwargs.get('no_devices', False),
+                vertices=[
+                    Vertex(Position(x - width / 2, y + height / 2), Angle(0)),
+                    Vertex(Position(x + width / 2, y + height / 2), Angle(0)),
+                    Vertex(Position(x + width / 2, y - height / 2), Angle(0)),
+                    Vertex(Position(x - width / 2, y - height / 2), Angle(0)),
+                ],
+            )
+        )
+
+    return _draw
+
+
 def step_modification_sphere(diameter: float) -> StepModificationFn:
     def _fn(body: Any, dot: Any, workplane: Any) -> Tuple[Any, Any]:
         return body.cut(workplane.sphere(diameter / 2, centered=True)), dot
@@ -403,6 +429,26 @@ THIRD_CONFIGS = [
         pin1_corner_dx_dy=0.2,
         extended_doc_fn=draw_rect(x=0, y=-0.7, width=2.2, height=0.6),
         step_modification_fn=step_modification_cylinder(x=0, y=-0.7, diameter=0.6, length=2.2),
+    ),
+    DfnConfig(
+        length=1.5,
+        width=1.5,
+        pitch=0.8,
+        pin_count=4,
+        height_nominal=0.54,
+        height_max=0.60,
+        lead_length=0.3,
+        lead_width=0.40,
+        exposed_width=1.0,
+        exposed_length=0.40,
+        keywords='sensirion,sht,sht4x,sht40,sht41,sht43,sht45',
+        name='SENSIRION_SHT4x',
+        create_date='2026-12-30T15:42:30Z',
+        library="Sensirion.lplib",
+        no_exp=True,
+        pin1_corner_dx_dy=0.2,
+        extended_doc_fn=draw_zone(x=0, y=0, width=0.55, height=1.2, top=True, no_exposure=True),
+        step_modification_fn=step_modification_sphere(0.6),
     ),
     DfnConfig(
         length=2.45,
